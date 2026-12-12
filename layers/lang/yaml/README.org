@@ -26,12 +26,12 @@ Configure YAML support.
 
 (with-eval-after-load 'lsp-yaml
   (defvar lsp-yaml-schemas)
-  (setq lsp-yaml-schemas
-        '(:https://raw.githubusercontent.com/compose-spec/compose-spec/master/schema/compose-spec.json
-          ["**/docker-compose*.ya*ml"]
-
-          :https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/v1.30.3-standalone-strict/all.json
-          ["*-k8s.yaml" "*-k8s.yml" "**/k8s/*.ya*ml"])))
+  (dolist (entry
+           '((https://raw.githubusercontent.com/compose-spec/compose-spec/master/schema/compose-spec.json
+              . ["**/docker-compose*.ya*ml"])
+             (https://raw.githubusercontent.com/yannh/kubernetes-json-schema/master/v1.30.3-standalone-strict/all.json
+              . ["*-k8s.yaml" "*-k8s.yml" "**/k8s/*.ya*ml"])))
+    (setf (alist-get (car entry) lsp-yaml-schemas) (cdr entry))))
 #+end_src
 
 ** yaml-pro

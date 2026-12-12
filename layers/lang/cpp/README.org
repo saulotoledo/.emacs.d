@@ -105,6 +105,22 @@ Always ends with IndentWidth: 2."
 (when (boundp 'cfg-lsp/server-file-extensions)
   (add-to-list 'cfg-lsp/server-file-extensions
                '(clangd . ("c" "cpp" "h" "hpp" "cc" "cxx" "cu"))))
+
+;; Clang tool config files use YAML syntax
+(add-to-list 'auto-mode-alist
+             '("/\\(?:\\.clang\\(?:d\\|-tidy\\|-format\\)\\|_clang-format\\)\\'"
+               . yaml-ts-mode))
+
+(with-eval-after-load 'lsp-yaml
+  (defvar lsp-yaml-schemas)
+  (dolist (entry
+           '((https://json.schemastore.org/clangd.json
+              . [".clangd" "**/.clangd" "**/clangd/config.yaml"])
+             (https://json.schemastore.org/clang-tidy.json
+              . [".clang-tidy" "**/.clang-tidy"])
+             (https://json.schemastore.org/clang-format.json
+              . [".clang-format" "**/.clang-format" "_clang-format" "**/_clang-format"])))
+    (setf (alist-get (car entry) lsp-yaml-schemas) (cdr entry))))
 #+end_src
 
 ** Code Formatting (Apheleia & clang-format)
