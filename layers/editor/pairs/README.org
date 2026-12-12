@@ -11,6 +11,9 @@ Smartparens is a minor mode for dealing with pairs in Emacs.
 
 #+begin_src emacs-lisp
 (declare-function sp-pair "smartparens")
+(declare-function sp-local-pair "smartparens")
+(defvar sp-c-modes)
+
 ;; RET inside an empty paired delimiter or between tags expands into an
 ;; indented block:
 ;;
@@ -18,8 +21,9 @@ Smartparens is a minor mode for dealing with pairs in Emacs.
 ;;               |                           |
 ;;           }                          </h1>
 ;;
-;; Covers: {}, (), [] (all prog-mode languages) and JSX/TSX inline tags
-;; (typescript-ts-mode, tsx-ts-mode, etc.).
+;; Covers: {}, (), [] (all prog-mode languages, both freshly inserted and
+;; existing pairs) and JSX/TSX inline tags (typescript-ts-mode, tsx-ts-mode,
+;; etc.).
 ;;
 ;; We avoid `indent-according-to-mode' here because tree-sitter modes
 ;; (typescript-ts-mode, etc.) haven't reparsed the buffer yet at the
@@ -87,6 +91,15 @@ Falls through to `newline-and-indent' otherwise."
   (define-key smartparens-mode-map (kbd "C-<right>") #'right-word)
   ;; Custom rules: Don't pair single quotes in lisp-mode (prevents 'foo')
   (sp-pair "'" nil :unless '(sp-point-after-word-p sp-point-at-bol-p))
+  ;; Disable smartparens' built-in RET bracket expansion so it doesn't stack
+  ;; a duplicate blank line on top of `cfg-editor/prog-smart-ret'.
+  (with-eval-after-load 'smartparens-c
+    (sp-local-pair sp-c-modes "{" nil :post-handlers '(:rem ("||\n[i]" "RET"))))
+  (with-eval-after-load 'smartparens-go
+    (sp-local-pair 'go-mode "{" nil :post-handlers '(:rem ("||\n[i]" "RET"))))
+  (with-eval-after-load 'smartparens-scala
+    (sp-local-pair 'scala-mode "{" nil :post-handlers '(:rem ("||\n[i]" "RET")))
+    (sp-local-pair 'scala-mode "(" nil :post-handlers '(:rem ("||\n[i]" "RET"))))
 
   (add-hook 'prog-mode-hook
             (lambda ()
