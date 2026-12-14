@@ -66,6 +66,51 @@ to place the cursor while typing interactively."
 (setq c-ts-mode-indent-style (cfg-lang/map-cpp-base-indent-style-for-emacs))
 (setq-default c-basic-offset 2)
 
+(defvar treesit-simple-indent-rules)
+(declare-function c-set-offset "cc-cmds")
+
+(defun cfg-lang/cpp-indent-namespace-body-p ()
+  "Return non-nil when clang-format indents namespace bodies in this buffer.
+Ask `clang-format --dump-config' with the style Apheleia formats with, so a
+project .clang-format and BasedOnStyle inheritance are resolved by
+clang-format itself. Return nil when NamespaceIndentation is None, the
+buffer is remote, or clang-format is unavailable."
+  (let ((file (or (buffer-file-name)
+                  (expand-file-name "x.cpp" default-directory)))
+        (style (cfg-lang/apheleia-get-cpp-style))
+        (case-fold-search nil))
+    (and (not (file-remote-p file))
+         (executable-find "clang-format")
+         (with-temp-buffer
+           (and (eq 0 (ignore-errors
+                        (call-process "clang-format" nil '(t nil) nil
+                                      "--dump-config" style
+                                      (concat "-assume-filename=" file))))
+                (progn (goto-char (point-min))
+                       (re-search-forward
+                        "^NamespaceIndentation:[ \t]*\\([A-Za-z]+\\)" nil t))
+                (not (string= (match-string 1) "None")))))))
+
+(defun cfg-lang/cpp-no-namespace-indent ()
+  "Keep declarations directly inside a namespace at the namespace's column.
+Only the namespace level is affected; class, function, and block bodies
+keep the offsets of the active indent style. Do nothing when clang-format
+indents namespace bodies, see `cfg-lang/cpp-indent-namespace-body-p'."
+  (unless (cfg-lang/cpp-indent-namespace-body-p)
+    (if (derived-mode-p 'c++-ts-mode)
+        (when-let* ((entry (assq 'cpp treesit-simple-indent-rules)))
+          (setq-local treesit-simple-indent-rules
+                      (cons `(cpp ((n-p-gp nil "declaration_list"
+                                           "namespace_definition")
+                                   grand-parent 0)
+                                  ,@(cdr entry))
+                            (assq-delete-all
+                             'cpp (copy-sequence treesit-simple-indent-rules)))))
+      (c-set-offset 'innamespace 0))))
+
+(add-hook 'c++-mode-hook #'cfg-lang/cpp-no-namespace-indent)
+(add-hook 'c++-ts-mode-hook #'cfg-lang/cpp-no-namespace-indent)
+
 (defun cfg-lang/cpp-clang-format-fallback-style ()
   "Return clang-format -style value when no project .clang-format exists.
 Always ends with IndentWidth: 2."

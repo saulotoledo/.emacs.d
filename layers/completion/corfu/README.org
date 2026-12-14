@@ -101,7 +101,7 @@ Each entry is `(MODE . PLIST)', where PLIST uses the same keys as
 because `company-capf' re-invokes the CAPF on every keystroke, whereas Corfu
 reuses the same completion table. Busting the closure keeps complete lists
 filtered and lets incomplete lists re-query the server.
-ORIG-FUN is the advised CAPF.  ARGS are its arguments."
+ORIG-FUN is the advised CAPF. ARGS are its arguments."
   (if (and (bound-and-true-p corfu-mode)
            (fboundp 'cape-wrap-buster))
       (cape-wrap-buster (lambda () (apply orig-fun args)))
