@@ -91,15 +91,40 @@ Always ends with IndentWidth: 2."
 
 ** Language Server (clangd & lsp-mode)
 #+begin_src emacs-lisp
+(defun cfg-lang/cpp-clangd-fallback-style ()
+  "Return a clangd-compatible predefined fallback style name.
+Unlike `clang-format', `clangd' only accepts a predefined style name for
+`--fallback-style' rather than inline YAML."
+  (pcase cfg-lang/cpp-format-style
+    ('google "Google")
+    ('llvm "LLVM")
+    ('mozilla "Mozilla")
+    ('chromium "Chromium")
+    ('webkit "WebKit")
+    ('microsoft "Microsoft")
+    ('gnu "GNU")
+    (_ "LLVM")))
+
 (with-eval-after-load 'lsp-mode
   (defvar lsp-clients-clangd-args nil)
   (setq lsp-clients-clangd-args
         `("--header-insertion=iwyu"
-          "--header-insertion-decorators=true"
+          ;; Disable decorators so labels do not start with a bullet or space,
+          ;; which breaks prefix matching, sorting, and exact-match checks.
+          "--header-insertion-decorators=0"
           "--background-index"
           "--log=error"
           ,(format "--fallback-style=%s"
-                   (cfg-lang/cpp-clang-format-fallback-style)))))
+                   (cfg-lang/cpp-clangd-fallback-style)))))
+
+(with-eval-after-load 'corfu
+  (defvar cfg-completion/corfu-mode-policies)
+  ;; Trigger completion immediately after `.`, `::`, and `->` in C/C++ buffers.
+  (dolist (mode '(c-mode c++-mode c-ts-mode c++-ts-mode))
+    (setf (alist-get mode cfg-completion/corfu-mode-policies)
+          (plist-put (copy-sequence
+                      (alist-get mode cfg-completion/corfu-mode-policies))
+                     :auto-trigger ".:>"))))
 
 ;; Register accepted extensions for workspace folder filtering
 (when (boundp 'cfg-lsp/server-file-extensions)

@@ -64,6 +64,7 @@ code completion, go-to-definition, diagnostics, and more.
 (declare-function lsp--uri-to-path "lsp-mode")
 (declare-function lsp--workspace-client "lsp-mode")
 (declare-function lsp--workspace-server-id "lsp-mode")
+(declare-function lsp-workspaces "lsp-mode")
 (declare-function lsp-activate-on "lsp-mode")
 (declare-function lsp-configuration-section "lsp-mode")
 (declare-function lsp-find-workspace "lsp-mode")
@@ -82,15 +83,18 @@ code completion, go-to-definition, diagnostics, and more.
 (declare-function lsp-get "lsp-mode")
 (declare-function lsp-falsy? "lsp-mode")
 (declare-function lsp-feature? "lsp-mode")
+(declare-function lsp-make-completion-list "lsp-protocol")
 (declare-function lsp:completion-list-is-incomplete "lsp-mode")
 (declare-function lsp:completion-item-label-details? "lsp-mode")
 (declare-function lsp:label-details-description? "lsp-mode")
 (declare-function lsp-completion--resolve-async "lsp-completion")
 (declare-function cfg-lsp/lsp-completion-clear-cache-keep-last-markers nil)
 (declare-function cfg-lsp/lsp-completion-repair-markers nil)
+(declare-function cfg-lsp/lsp-completion-passthrough-try-completion nil)
 (declare-function cfg-lsp/lsp-completion--context-key nil)
 (declare-function cfg-lsp/lsp-completion--ensure-context nil)
 (declare-function cfg-lsp/lsp-completion-supported-p nil)
+(declare-function cfg-lsp/lsp-completion-async-p nil)
 (declare-function cfg-lsp/lsp-completion--response-complete-p nil)
 (declare-function cfg-lsp/lsp-request-while-no-input--debounce nil)
 (declare-function cfg-lsp/lsp-completion--ld-key nil)
@@ -117,6 +121,7 @@ code completion, go-to-definition, diagnostics, and more.
 (defvar lsp-clients)
 (defvar cfg-lsp/lsp-completion-debounce-delay)
 (defvar cfg-lsp/lsp-completion-incomplete-debounce-delay)
+(defvar cfg-lsp/lsp-completion-async-servers)
 (defvar cfg-lsp/lsp--in-code-action)
 
 ;; Keep completion state declarations at top level so other layers can refer to
@@ -128,6 +133,8 @@ code completion, go-to-definition, diagnostics, and more.
   "The completion context represented by the current request generation.")
 (defvar-local cfg-lsp/lsp-completion--request-generation 0
   "Monotonically increasing generation for completion request contexts.")
+(defvar-local cfg-lsp/lsp-completion--in-flight-key nil
+  "In-flight `(GENERATION . CONTEXT-KEY)' for deduplicating async requests.")
 (defvar-local cfg-lsp/lsp-completion--ld-cache (make-hash-table :test 'equal)
   "Label|sortText -> resolved module source for inline annotations.")
 (defvar cfg-lsp/lsp-completion-refresh-hook nil
@@ -301,6 +308,30 @@ request, and ARGS contains its remaining arguments."
      'lsp-completion--exit-fn :before
      #'cfg-lsp/lsp-completion-repair-markers)
 
+    ;; `lsp-completion-passthrough-all-completions' queries TABLE with ""
+    ;; because `lsp-completion--filter-candidates' already filtered candidates
+    ;; using `filterText' and fuzzy matching. `lsp-completion-passthrough-try-completion'
+    ;; passes STRING instead, causing literal `try-completion' to return nil
+    ;; whenever a candidate label does not start with STRING (e.g. clangd's
+    ;; `gol::Cell' for `Cell'), making `corfu--in-region-1' abort with "No match".
+    (defun cfg-lsp/lsp-completion-passthrough-try-completion
+        (string table pred point)
+      "Check passthrough completion availability without literal prefix rejection.
+Query TABLE with an empty string instead of STRING so candidates already
+filtered by LSP `filterText' or fuzzy matching are preserved.
+PRED and POINT have their standard completion-style meanings."
+      (when (pcase table
+              ((pred functionp)
+               (funcall table "" pred nil))
+              ((pred hash-table-p)
+               (not (hash-table-empty-p table)))
+              (_ table))
+        (cons string point)))
+
+    (cfg-lsp/advice-add-once
+     'lsp-completion-passthrough-try-completion :override
+     #'cfg-lsp/lsp-completion-passthrough-try-completion)
+
     ;; Some language servers (TypeScript, Pyright, clangd, etc.) frequently return
     ;; isIncomplete=true in their textDocument/completion responses. When that
     ;; happens lsp-mode stores :incomplete in lsp-completion--cache, and the
@@ -353,6 +384,7 @@ user is still completing the same prefix."
         (setq cfg-lsp/lsp-completion--context-key context-key
               cfg-lsp/lsp-completion--request-generation
               (1+ cfg-lsp/lsp-completion--request-generation)
+              cfg-lsp/lsp-completion--in-flight-key nil
               lsp-completion--cache nil)
         nil)
       cfg-lsp/lsp-completion--request-generation)
@@ -363,11 +395,33 @@ user is still completing the same prefix."
            (ignore-errors
              (lsp-feature? "textDocument/completion"))))
 
+    (defcustom cfg-lsp/lsp-completion-async-servers '(vtsls jdtls)
+      "LSP server IDs whose completion requests bypass the blocking wait.
+Completion in buffers managed by one of these servers is requested
+asynchronously and cached by `cfg-lsp/lsp-request-while-no-input--debounce'.
+All other servers use lsp-mode's stock `lsp-request-while-no-input' path.
+Add a server here when its completion responses are slow enough to stall
+Emacs inside the `sit-for' loop of `lsp-request-while-no-input'."
+      :type '(repeat symbol)
+      :group 'lsp-completion)
+
+    (defun cfg-lsp/lsp-completion-async-p ()
+      "Return non-nil when the current buffer has an async-completion server.
+Every workspace of the buffer is checked because a buffer can be managed by
+several servers at once."
+      (and cfg-lsp/lsp-completion-async-servers
+           (fboundp 'lsp-workspaces)
+           (seq-some (lambda (workspace)
+                       (memq (lsp--workspace-server-id workspace)
+                             cfg-lsp/lsp-completion-async-servers))
+                     (ignore-errors (lsp-workspaces)))))
+
     (defun cfg-lsp/lsp-request-while-no-input--debounce (orig method params)
       "Prevent `lsp-request-while-no-input' from blocking for textDocument/completion.
 
-For any `textDocument/completion' request the advice operates in two modes,
-regardless of `non-essential':
+For any `textDocument/completion' request in a buffer managed by a server
+listed in `cfg-lsp/lsp-completion-async-servers' the advice operates in two
+modes, regardless of `non-essential':
 
   1. Cache hit  – same complete request context, recent response (<
      `cfg-lsp/lsp-completion-debounce-delay' s old): return the cached LSP
@@ -378,7 +432,8 @@ regardless of `non-essential':
      When the response arrives the cache is updated and a debounced (50 ms)
      timer re-triggers completion so candidates appear without a keypress.
 
-The original blocking function is only called for non-completion methods.
+The original blocking function is called for non-completion methods and for
+completion requests of servers that are not listed as async.
 
 Rationale for dropping the `non-essential' guard on the cache-miss branch:
 The profiler showed `lsp-request-while-no-input' blocking for ~lsp-response-
@@ -386,7 +441,9 @@ timeout (20 s) seconds via the `(t ...)' fallback even inside automatic
 timer callbacks, where `non-essential' should have been t. Rather than rely
 on a dynamic binding that can silently fail, we intercept ALL
 `textDocument/completion' requests unconditionally."
-      (let* ((completion-request-p (equal method "textDocument/completion"))
+      (let* ((completion-request-p
+              (and (equal method "textDocument/completion")
+                   (cfg-lsp/lsp-completion-async-p)))
              (context-key (when completion-request-p
                             (cfg-lsp/lsp-completion--context-key params)))
              (generation (when context-key
@@ -400,7 +457,7 @@ on a dynamic binding that can silently fail, we intercept ALL
            ;; from being reused merely because its symbol start is unchanged.
            ;; non-essential is NOT checked so manual completion (C-M-i/M-TAB)
            ;; also benefits from the cache on repeated invocations.
-           ((and (equal method "textDocument/completion")
+           ((and completion-request-p
                  cache-entry
                  (< (- (float-time) (nth 1 cache-entry))
                   (if (nth 3 cache-entry)
@@ -410,7 +467,7 @@ on a dynamic binding that can silently fail, we intercept ALL
 
          ;; If the current server set does not advertise completion, do not call
          ;; `lsp-request-async'. It signals before its error handler is installed.
-         ((and (equal method "textDocument/completion")
+         ((and completion-request-p
                (not (cfg-lsp/lsp-completion-supported-p)))
           (clrhash cfg-lsp/lsp-completion--response-cache)
           nil)
@@ -424,38 +481,56 @@ on a dynamic binding that can silently fail, we intercept ALL
          ;;
          ;; When the response arrives the cache is updated and registered
          ;; completion frontends are notified through the refresh hook.
-         ((equal method "textDocument/completion")
+         (completion-request-p
           (let ((buf (current-buffer))
                 (saved-tick (buffer-chars-modified-tick))
                 (saved-point (point))
                 (saved-key context-key)
-                (saved-generation generation))
-            (lsp-request-async
-             method params
-             (lambda (result)
-               (when (and result (buffer-live-p buf))
-                 (with-current-buffer buf
-                   (when (and (equal saved-key cfg-lsp/lsp-completion--context-key)
-                              (= saved-generation
-                                 cfg-lsp/lsp-completion--request-generation)
-                              (= saved-tick (buffer-chars-modified-tick))
-                              (= saved-point (point)))
-                     (puthash saved-key
-                              (list result (float-time) saved-generation
-                                    (cfg-lsp/lsp-completion--response-complete-p
-                                     result))
-                              cfg-lsp/lsp-completion--response-cache)
-                     ;; Clear lsp-mode's internal cache so the next capf call
-                     ;; uses the validated custom response.
-                     (setq lsp-completion--cache nil)
-                     (run-hook-with-args 'cfg-lsp/lsp-completion-refresh-hook
-                                         buf saved-key saved-generation
-                                         saved-tick saved-point)))))
-             :mode 'alive
-             :error-handler #'ignore))
-          nil)
+                (saved-generation generation)
+                (flight-key (cons generation context-key)))
+            (unless (equal cfg-lsp/lsp-completion--in-flight-key flight-key)
+              (setq cfg-lsp/lsp-completion--in-flight-key flight-key)
+              (lsp-request-async
+               method params
+               (lambda (result)
+                 (when (buffer-live-p buf)
+                   (with-current-buffer buf
+                     (when (equal cfg-lsp/lsp-completion--in-flight-key flight-key)
+                       (setq cfg-lsp/lsp-completion--in-flight-key nil))
+                     (when (and result
+                                (equal saved-key cfg-lsp/lsp-completion--context-key)
+                                (= saved-generation
+                                   cfg-lsp/lsp-completion--request-generation)
+                                (= saved-tick (buffer-chars-modified-tick))
+                                (= saved-point (point)))
+                       (puthash saved-key
+                                (list result (float-time) saved-generation
+                                      (cfg-lsp/lsp-completion--response-complete-p
+                                       result))
+                                cfg-lsp/lsp-completion--response-cache)
+                       ;; Clear lsp-mode's internal cache so the next capf call
+                       ;; uses the validated custom response.
+                       (setq lsp-completion--cache nil)
+                       (run-hook-with-args 'cfg-lsp/lsp-completion-refresh-hook
+                                           buf saved-key saved-generation
+                                           saved-tick saved-point)))))
+               :mode 'alive
+               :error-handler
+               (lambda (_err)
+                 (when (buffer-live-p buf)
+                   (with-current-buffer buf
+                     (when (equal cfg-lsp/lsp-completion--in-flight-key flight-key)
+                       (setq cfg-lsp/lsp-completion--in-flight-key nil))))))))
+          ;; Return an empty incomplete CompletionList instead of nil so
+          ;; `lsp-completion-at-point' stores `:incomplete' rather than a
+          ;; completed empty list (nil), which would poison `same-session?' if
+          ;; the user types another character before the async reply arrives.
+          (if (fboundp 'lsp-make-completion-list)
+              (lsp-make-completion-list :is-incomplete t :items [])
+            nil))
 
-         ;; All other methods (non-completion): call the original function.
+         ;; Non-completion methods and non-async servers: call the original
+         ;; function.
          (t
           (funcall orig method params)))))
 
@@ -488,6 +563,7 @@ frontends have loaded."
             cfg-lsp/lsp-completion--context-key nil
             cfg-lsp/lsp-completion--request-generation
             (1+ cfg-lsp/lsp-completion--request-generation)
+            cfg-lsp/lsp-completion--in-flight-key nil
             cfg-lsp/lsp-completion--ld-cache (make-hash-table :test 'equal)
             lsp-completion--cache nil)
       nil)

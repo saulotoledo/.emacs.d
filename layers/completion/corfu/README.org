@@ -15,6 +15,7 @@ and additional completion backends via `cape`.
 #+begin_src emacs-lisp
 (defvar lsp-completion--cache)
 (declare-function company-mode "company")
+(declare-function cape-wrap-buster "cape")
 (declare-function yas-active-snippets "yasnippet")
 (defvar company-mode)
 (defvar company-backends)
@@ -89,7 +90,22 @@ Each entry is `(MODE . PLIST)', where PLIST uses the same keys as
     (when (boundp 'corfu-auto-delay)
       (setq-local corfu-auto-delay (plist-get policy :auto-delay)))
     (when (boundp 'corfu-auto-prefix)
-      (setq-local corfu-auto-prefix (plist-get policy :auto-prefix)))))
+      (setq-local corfu-auto-prefix (plist-get policy :auto-prefix)))
+    (when (and (boundp 'corfu-auto-trigger)
+               (plist-member policy :auto-trigger))
+      (setq-local corfu-auto-trigger (plist-get policy :auto-trigger)))))
+
+(defun cfg-completion/corfu-lsp-capf-buster (orig-fun &rest args)
+  "Refresh `lsp-completion-at-point' when input changes in Corfu.
+`lsp-completion-at-point' caches its first candidate list inside a closure
+because `company-capf' re-invokes the CAPF on every keystroke, whereas Corfu
+reuses the same completion table. Busting the closure keeps complete lists
+filtered and lets incomplete lists re-query the server.
+ORIG-FUN is the advised CAPF.  ARGS are its arguments."
+  (if (and (bound-and-true-p corfu-mode)
+           (fboundp 'cape-wrap-buster))
+      (cape-wrap-buster (lambda () (apply orig-fun args)))
+    (apply orig-fun args)))
 
 (defun cfg-completion/corfu-lsp-capf-policy (orig-fun &rest args)
   "Keep automatic LSP completion disabled for opted-in server policies.
@@ -101,11 +117,34 @@ ORIG-FUN is the advised completion function. ARGS are its arguments."
       nil
     (apply orig-fun args)))
 
+(defun cfg-completion/corfu-trigger-valid-p (&optional trigger-char)
+  "Return non-nil when TRIGGER-CHAR at point is a valid auto-trigger context.
+Rejects comments, strings, `text-mode' prose, numeric literals, bare `:', and
+bare `>' so immediate auto-trigger only fires on `.`, `::`, and `->' member or
+scope access."
+  (let ((ch (or trigger-char (char-before))))
+    (and ch
+         (bound-and-true-p corfu-auto-trigger)
+         (seq-contains-p corfu-auto-trigger ch)
+         (not (derived-mode-p 'text-mode))
+         (let ((ppss (syntax-ppss)))
+           (not (or (nth 3 ppss) (nth 4 ppss))))
+         (pcase ch
+           (?: (and (> (point) 2) (eq (char-before (1- (point))) ?:)))
+           (?> (and (> (point) 2) (eq (char-before (1- (point))) ?-)))
+           (?. (not (looking-back "\\_<[0-9]+\\." (line-beginning-position))))
+           (_ t)))))
+
 (defun cfg-completion/corfu-auto-complete-deferred (orig-fun &rest args)
-  "Mark deferred Corfu completion as `non-essential'.
+  "Mark deferred Corfu completion as `non-essential' and guard trigger chars.
 ORIG-FUN is the original deferred completion function. ARGS are its arguments."
   (let ((non-essential t))
-    (apply orig-fun args)))
+    (if (and (null (car args))
+             (bound-and-true-p corfu-auto-trigger)
+             (seq-contains-p corfu-auto-trigger last-command-event)
+             (not (cfg-completion/corfu-trigger-valid-p last-command-event)))
+        nil
+      (apply orig-fun args))))
 
 (defvar-local cfg-completion/corfu-auto-before-snippet :unset
   "Previous local `corfu-auto' value saved while a snippet is active.
@@ -260,6 +299,11 @@ ORIG-FUN is the advised function. ARGS are its arguments."
 (with-eval-after-load 'lsp-completion
   ;; kind-icon renders kinds in Corfu's margin; suppress LSP's textual kind.
   (setq lsp-completion-show-kind nil)
+  ;; Install buster inside policy so manual completion keeps refining even when
+  ;; automatic LSP completion is disabled for a server.
+  (cfg-completion/advice-add-once
+   'lsp-completion-at-point :around
+   #'cfg-completion/corfu-lsp-capf-buster)
   (cfg-completion/advice-add-once
    'lsp-completion-at-point :around
    #'cfg-completion/corfu-lsp-capf-policy)
@@ -349,9 +393,9 @@ SAVED-POINT is the `point' position at request time.
 If SAVED-TICK, SAVED-POINT, or GENERATION do not match the current buffer
 state, the context is considered stale and the refresh is ignored.
 
-Member-access contexts use Corfu's auto path with `.' preserved as the
-trigger so an empty prefix can open the popup without lowering the global
-prefix threshold. Other contexts use `completion-at-point'."
+Trigger-character contexts use Corfu's auto path with the active trigger
+character preserved so an empty prefix can open the popup without lowering the
+global prefix threshold. Other contexts use `completion-at-point'."
   (when-let* ((win (and (buffer-live-p buf)
                        (get-buffer-window buf t))))
     (with-selected-window win
@@ -362,12 +406,16 @@ prefix threshold. Other contexts use `completion-at-point'."
                             (= generation cfg-lsp/lsp-completion--request-generation)
                             (= saved-tick (buffer-chars-modified-tick))
                             (= saved-point (point)))))
-          (let ((non-essential t))
-            (if (and saved-point
-                     (= saved-point (point))
-                     (eq (char-before saved-point) ?.)
+          (let* ((non-essential t)
+                 (trigger-char (and saved-point
+                                    (= saved-point (point))
+                                    (char-before saved-point)))
+                 (trigger-match (and trigger-char
+                                     (cfg-completion/corfu-trigger-valid-p
+                                      trigger-char))))
+            (if (and trigger-match
                      (fboundp 'corfu-auto--complete-deferred))
-                (let ((last-command-event ?.)
+                (let ((last-command-event trigger-char)
                       (this-command 'self-insert-command))
                   (corfu-auto--complete-deferred))
               (completion-at-point))))))))
