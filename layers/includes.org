@@ -17,6 +17,7 @@
 #+INCLUDE: "editor/pairs/README.org"
 #+INCLUDE: "editor/rainbow/README.org"
 #+INCLUDE: "editor/regions/README.org"
+#+INCLUDE: "editor/session/README.org"
 #+INCLUDE: "editor/tags/README.org"
 #+INCLUDE: "editor/undo/README.org"
 #+INCLUDE: "cloud/terraform/README.org"

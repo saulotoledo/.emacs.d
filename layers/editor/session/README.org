@@ -1,0 +1,138 @@
+#+TITLE: Session Layer
+#+CATEGORY: editor
+#+PROPERTY: header-args:emacs-lisp :tangle yes
+
+* Description
+Saves and restores the set of open buffers and the window layout on demand,
+using [[https://github.com/jamescherti/easysession.el][easysession]]. Nothing is restored automatically: a plain restart always
+starts clean, and a session is brought back only by an explicit command.
+
+Sessions are stored in named slots under =var/easysession/=:
+
+- =last-exit= is written automatically every time Emacs exits (only when at
+  least one file-visiting buffer is open), so the state before a restart is
+  never lost.
+- Any other slot (default =main=) is written only by ~cfg-editor/session-save~,
+  so a short throwaway run can never overwrite it.
+
+Only buffer identity is persisted (file, point, narrowing, layout). Live state
+such as LSP workspaces, processes and overlays is rebuilt from scratch, so a
+restore does not bring back a broken buffer.
+
+* Emacs Configuration
+** Easysession
+~easysession-save-mode~ and the startup load hook are deliberately left off.
+
+#+begin_src emacs-lisp
+(defvar easysession-directory)
+(declare-function easysession-save "easysession")
+(declare-function easysession-load "easysession")
+(declare-function easysession-delete "easysession")
+(declare-function restart-emacs "restart-emacs")
+
+(use-package easysession
+  :defer t
+  :commands (easysession-save easysession-load easysession-delete)
+  :init
+  (setq easysession-directory
+        (expand-file-name "var/easysession/" user-emacs-directory)))
+#+end_src
+
+** Session Commands
+#+begin_src emacs-lisp
+(defconst cfg-editor/session-exit-slot "last-exit"
+  "Session slot written automatically when Emacs exits.")
+
+(defconst cfg-editor/session-default-slot "main"
+  "Session slot offered by default when saving manually.")
+
+(defvar cfg-editor/session-restore-marker
+  (expand-file-name "var/easysession-restore-once" user-emacs-directory)
+  "Marker file requesting a one-shot restore on the next startup.")
+
+(defun cfg-editor/session-slots ()
+  "Return the names of the saved session slots."
+  (when (file-directory-p easysession-directory)
+    (seq-remove (lambda (name) (string-suffix-p ".estmp" name))
+                (directory-files easysession-directory nil
+                                 directory-files-no-dot-files-regexp))))
+
+(defun cfg-editor/session-read-slot (prompt default &optional require-match)
+  "Read a session slot name with PROMPT, defaulting to DEFAULT.
+With REQUIRE-MATCH, only an existing slot is accepted."
+  (let ((slots (cfg-editor/session-slots)))
+    (when (and require-match (null slots))
+      (user-error "No saved session"))
+    (completing-read (format-prompt prompt default) slots nil require-match
+                     nil nil default)))
+
+(defun cfg-editor/session-save (slot)
+  "Save the open buffers and the window layout to session SLOT."
+  (interactive
+   (list (cfg-editor/session-read-slot "Save session"
+                                       cfg-editor/session-default-slot)))
+  (easysession-save slot)
+  (message "Session saved: %s" slot))
+
+(defun cfg-editor/session-restore (slot)
+  "Restore the buffers and the window layout saved in session SLOT."
+  (interactive
+   (list (cfg-editor/session-read-slot
+          "Restore session"
+          (if (member cfg-editor/session-exit-slot (cfg-editor/session-slots))
+              cfg-editor/session-exit-slot
+            cfg-editor/session-default-slot)
+          t)))
+  (unless (member slot (cfg-editor/session-slots))
+    (user-error "No saved session: %s" slot))
+  (easysession-load slot)
+  (message "Session restored: %s" slot))
+
+(defun cfg-editor/session-delete (slot)
+  "Delete the saved session SLOT."
+  (interactive
+   (list (cfg-editor/session-read-slot "Delete session" nil t)))
+  (when (yes-or-no-p (format "Delete session %s? " slot))
+    (easysession-delete slot)))
+
+(defun cfg-editor/session-save-on-exit ()
+  "Save the session to the exit slot when a file-visiting buffer is open.
+Never signals, so a failed save cannot block Emacs from exiting."
+  (when (seq-some #'buffer-file-name (buffer-list))
+    (condition-case err
+        (easysession-save cfg-editor/session-exit-slot)
+      (error (message "Session save on exit failed: %s"
+                      (error-message-string err))))))
+
+(defun cfg-editor/session-restore-once ()
+  "Restore the exit slot when the previous Emacs asked for it.
+The marker is removed first, so a failed restore is not retried on the next
+startup."
+  (when (file-exists-p cfg-editor/session-restore-marker)
+    (delete-file cfg-editor/session-restore-marker)
+    (when (member cfg-editor/session-exit-slot (cfg-editor/session-slots))
+      (cfg-editor/session-restore cfg-editor/session-exit-slot))))
+
+(defun cfg-editor/restart-and-restore ()
+  "Restart Emacs and restore the buffers that are open now."
+  (interactive)
+  (make-directory (file-name-directory cfg-editor/session-restore-marker) t)
+  (write-region "" nil cfg-editor/session-restore-marker nil 'silent)
+  (restart-emacs))
+
+(add-hook 'kill-emacs-hook #'cfg-editor/session-save-on-exit)
+(add-hook 'elpaca-after-init-hook #'cfg-editor/session-restore-once)
+#+end_src
+
+* Keybindings
+#+begin_src emacs-lisp
+(cfg-keys/leader-def
+  "q"   '(:ignore t :which-key "session")
+  "q s" '(cfg-editor/session-save :which-key "Save Session")
+  "q r" '(cfg-editor/session-restore :which-key "Restore Session")
+  "q d" '(cfg-editor/session-delete :which-key "Delete Session")
+  "q R" '(cfg-editor/restart-and-restore :which-key "Restart and Restore"))
+#+end_src
+
+* System Setup
+No system setup required.

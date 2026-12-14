@@ -22,6 +22,7 @@
   - [[file:editor/pairs/README.org][pairs]]
   - [[file:editor/rainbow/README.org][rainbow]]
   - [[file:editor/regions/README.org][regions]]
+  - [[file:editor/session/README.org][session]]
   - [[file:editor/tags/README.org][tags]]
   - [[file:editor/undo/README.org][undo]]
 - Cloud
