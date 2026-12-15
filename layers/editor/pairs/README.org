@@ -25,11 +25,12 @@ Smartparens is a minor mode for dealing with pairs in Emacs.
 ;; existing pairs) and JSX/TSX inline tags (typescript-ts-mode, tsx-ts-mode,
 ;; etc.).
 ;;
-;; We avoid `indent-according-to-mode' here because tree-sitter modes
-;; (typescript-ts-mode, etc.) haven't reparsed the buffer yet at the
-;; moment the newline is inserted, causing them to return column 0.
-;; Instead, we snapshot the current line's indentation and apply it
-;; manually with `indent-to', which is instant and always correct.
+;; Place the closing delimiter on its own line first so tree-sitter and
+;; cc-mode see an empty body line (not the closing token) when
+;; `indent-according-to-mode' runs. This honors mode-specific rules such as
+;; unindented C++ namespaces while still falling back to `(+ base tab-width)'
+;; if a mode's indenter signals on an empty pair (e.g. `c++-ts-mode' on
+;; empty `()' / `[]').
 (defun cfg-editor/prog-smart-ret ()
   "Smart RET for `prog-mode'.
 Expands {|}, (|), [|], and >|</ into indented blocks.
@@ -40,11 +41,13 @@ Falls through to `newline-and-indent' otherwise."
      ;; Empty bracket pair: {|}, (|), [|]
      ((and (memq (char-before) '(?{ ?\( ?\[))
            (memq (char-after)  '(?} ?\) ?\])))
-      (newline)
-      (indent-to (+ base tab-width))
       (save-excursion
         (newline)
-        (indent-to base)))
+        (indent-to base))
+      (newline)
+      (condition-case nil
+          (indent-according-to-mode)
+        (error (indent-line-to (+ base tab-width)))))
      ;; Between JSX/HTML tags: <h1>|</h1>
      ((and (eq (char-before) ?>)
            (looking-at "</"))
