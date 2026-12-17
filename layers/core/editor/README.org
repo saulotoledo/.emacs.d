@@ -234,7 +234,18 @@ spaces use a high-contrast warning face.
                     whitespace-display-mappings))
   ;; Restore tab arrow (unicode-whitespace skips ordinary TAB mappings).
   (add-to-list 'whitespace-display-mappings
-               '(tab-mark ?\t [?\u2192 ?\t] [?\t]))
+               '(tab-mark ?\t [?\u21e2 ?\s] [?\u21e2]))
+  ;; unicode-whitespace-setup uses this face for tab marks.
+  (face-spec-set 'unicode-whitespace-subdued-tab
+                 '((((background dark)) :foreground "#42474d" :background unspecified)
+                   (((background light)) :foreground "#bfc4c6" :background unspecified)))
+  ;; Mixed tab/space indentation is useful to spot, but the package's
+  ;; default LightYellow background clashes with dark themes.
+  (dolist (face '(unicode-whitespace-subdued-space-before-tab
+                  unicode-whitespace-subdued-space-after-tab))
+    (face-spec-set face
+                   '((((background dark)) :foreground "#abb2bf" :background "#3b414b")
+                     (((background light)) :foreground "#58606b" :background "#e8ebef"))))
   ;; whitespace applies space faces with override `t`, so point them at
   ;; cfg-core/homoglyph-face -- troll-stopper prepend cannot win on spaces.
   (dolist (face '(unicode-whitespace-subdued-space
