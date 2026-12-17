@@ -16,7 +16,17 @@ logical flaws in your local environment that typical linters often overlook.
 
 * Emacs Configuration
 ** Semgrep Integration
-We use Semgrep through LSP. We just need it to be available in the system.
+We use Semgrep through ~lsp-mode~ (~lsp-semgrep~). Custom Semgrep LSP settings
+are registered via ~lsp-register-custom-settings~.
+
+#+begin_src emacs-lisp
+(declare-function lsp-register-custom-settings "lsp-mode")
+
+(with-eval-after-load 'lsp-mode
+  (lsp-register-custom-settings
+   '(("semgrep.scan.excludeRules"
+      ["yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag"]))))
+#+end_src
 
 * Keybindings
 No keybindings required.
