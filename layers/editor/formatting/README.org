@@ -52,6 +52,31 @@ appropriate mode in =apheleia-mode-alist=. For example:
 The package setup:
 
 #+begin_src emacs-lisp
+(defun cfg-editor/prettier-editorconfig-args ()
+  "Return Prettier options from the current file's EditorConfig, if any."
+  (when (and buffer-file-name (featurep 'editorconfig))
+    (let* ((props (editorconfig-call-get-properties-function buffer-file-name))
+           (style (gethash 'indent_style props))
+           (size (gethash 'indent_size props))
+           (width (gethash 'tab_width props)))
+      (when (and (not width) (stringp size)
+                 (string-match-p "\\`[0-9]+\\'" size))
+        (setq width size))
+      (append
+       (cond ((equal style "tab") '("--use-tabs"))
+             ((equal style "space") '("--no-use-tabs")))
+       (when (and (stringp width)
+                  (string-match-p "\\`[0-9]+\\'" width))
+         (list "--tab-width" width))))))
+
+(defvar prettier-js-args)
+
+(defun cfg-editor/prettier-js-with-editorconfig (original &rest args)
+  "Run ORIGINAL with EditorConfig indentation options ahead of Prettier config."
+  (let ((prettier-js-args
+         (append (cfg-editor/prettier-editorconfig-args) prettier-js-args)))
+    (apply original args)))
+
 (use-package apheleia
   :demand t
   :defines (apheleia-formatters apheleia-mode-alist apheleia-formatter)
@@ -107,6 +132,7 @@ ARGS is the keyword plist passed to `apheleia-indent-lisp-buffer'."
         `(,(expand-file-name "nodejs_tools/node_modules/.bin/prettier"
                             user-emacs-directory)
           "--stdin-filepath" (cfg-editor--format-as-filepath)
+          (cfg-editor/prettier-editorconfig-args)
           "--plugin" ,(expand-file-name
                         "nodejs_tools/node_modules/@prettier/plugin-python/src/index.js"
                         user-emacs-directory)))
@@ -450,7 +476,9 @@ your settings. It is especially useful for JavaScript and TypeScript projects.
          )
   :config
   ;; Use the prettier executable found in our PATH
-  (setq prettier-js-command (executable-find "prettier")))
+  (setq prettier-js-command (executable-find "prettier"))
+  (advice-add 'prettier-js-prettify :around
+              #'cfg-editor/prettier-js-with-editorconfig))
 #+end_src
 
 * Keybindings

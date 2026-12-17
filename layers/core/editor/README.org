@@ -53,7 +53,12 @@ the language's Emacs mode and some external formatter/prettifier).
   (add-to-list 'editorconfig-indentation-alist '(json-mode json-indent-level))
   (add-to-list 'editorconfig-indentation-alist '(json-ts-mode json-ts-mode-indent-level))
   (add-to-list 'editorconfig-indentation-alist '(js-json-mode js-indent-level))
-  (editorconfig-mode 1))
+  (editorconfig-mode 1)
+  ;; Elpaca may finish after startup files have already been visited.
+  (dolist (buffer (buffer-list))
+    (with-current-buffer buffer
+      (when buffer-file-name
+        (editorconfig-mode-apply)))))
 #+end_src
 
 ** Encoding & Buffer Defaults
@@ -205,6 +210,14 @@ spaces use a high-contrast warning face.
   :config
   (global-whitespace-mode 1))
 
+(defun cfg-core/set-tab-arrow-font (&optional frame)
+  "Use the compact halfwidth arrow font on graphical FRAME."
+  (with-selected-frame (or frame (selected-frame))
+    (when (display-graphic-p)
+      (let ((font (font-spec :family "Noto Sans CJK JP" :size 11)))
+        (when (find-font font)
+          (set-fontset-font t #xFFEB font nil 'prepend))))))
+
 (declare-function whitespace-display-char-off "whitespace")
 (declare-function whitespace-display-char-on "whitespace")
 (use-package unicode-whitespace
@@ -232,9 +245,8 @@ spaces use a high-contrast warning face.
                       (and (not (eq (car m) 'newline-mark))
                            (not (eq (nth 1 m) ?\s))))
                     whitespace-display-mappings))
-  ;; Restore tab arrow (unicode-whitespace skips ordinary TAB mappings).
-  (add-to-list 'whitespace-display-mappings
-               '(tab-mark ?\t [?\u21e2 ?\s] [?\u21e2]))
+  (cfg-core/set-tab-arrow-font)
+  (add-hook 'after-make-frame-functions #'cfg-core/set-tab-arrow-font)
   ;; unicode-whitespace-setup uses this face for tab marks.
   (face-spec-set 'unicode-whitespace-subdued-tab
                  '((((background dark)) :foreground "#42474d" :background unspecified)
@@ -258,19 +270,21 @@ spaces use a high-contrast warning face.
                           :background 'unspecified
                           :weight 'unspecified
                           :underline 'unspecified)))
-  ;; Kill newline marks if unicode-whitespace hook re-adds newline-mark.
-  (add-hook 'whitespace-mode-hook
-            (lambda ()
-              (when whitespace-mode
-                (setq-local whitespace-active-style
-                            (remq 'newline-mark
-                                  (remq 'newline
-                                        (copy-sequence
-                                         (or whitespace-active-style
-                                             whitespace-style)))))
-                (whitespace-display-char-off)
-                (whitespace-display-char-on)))
-            100)
+  (defun cfg-core/refresh-whitespace (&optional _properties)
+    "Refresh marks after whitespace mode or EditorConfig changes."
+    (when whitespace-mode
+      (setq-local whitespace-active-style
+                  (remq 'newline-mark (remq 'newline (or whitespace-active-style whitespace-style))))
+      ;; Use a halfwidth arrow before the tab stop, with an ASCII fallback.
+      (setq-local whitespace-display-mappings
+                  (cons (if (= tab-width 1)
+                            '(tab-mark ?\t [?>])
+                          '(tab-mark ?\t [?\uFFEB ?\t] [?> ?\t]))
+                        (default-value 'whitespace-display-mappings)))
+      (whitespace-display-char-off)
+      (whitespace-display-char-on)))
+  (add-hook 'whitespace-mode-hook #'cfg-core/refresh-whitespace 100)
+  (add-hook 'editorconfig-after-apply-functions #'cfg-core/refresh-whitespace)
   (global-whitespace-mode 0)
   (global-whitespace-mode 1))
 
