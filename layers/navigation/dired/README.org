@@ -395,7 +395,58 @@ Runs on `dirvish-after-revert-hook' so `g' reloads externally changed files."
 
   (setq dirvish-reuse-copies nil) ; Disable cached preview buffers when navigating -- solves issue with stale files
   (setq dirvish-mode-line-format '(:left (path) :right (file-size)))
-  (setq dirvish-attributes '(subtree-state nerd-icons file-size))
+  (setq dirvish-attributes '(subtree-state nerd-icons gitignore-dim file-size))
+
+  ;; Dim gitignored files (name + icon). Uses `:vc-state' from `dirvish-vc'.
+  (require 'dirvish-vc)
+  (require 'dirvish-icons)
+
+  (defun cfg-navigation/dirvish-ignored-p (f-name f-type)
+    "Non-nil if F-NAME (of F-TYPE) is itself gitignored.
+For directories, `git status --ignored' reports `!!' when any child is
+ignored, so confirm with `git check-ignore'."
+    (let ((path (directory-file-name f-name)))
+      (and (eq (dirvish-attribute-cache f-name :vc-state) 'ignored)
+           (or (not (eq (car f-type) 'dir))
+               (eq 'yes
+                   (dirvish-attribute-cache f-name :cfg-ignored
+                     (let ((default-directory (file-name-directory path)))
+                       (if (zerop (call-process
+                                   "git" nil nil nil "check-ignore" "-q" "--"
+                                   (file-name-nondirectory path)))
+                           'yes
+                         'no))))))))
+
+  (dirvish-define-attribute gitignore-dim
+    "Dim name of gitignored files."
+    :when (and (symbolp (dirvish-prop :vc-backend))
+               (not (dirvish-prop :remote)))
+    (let ((ov (make-overlay f-beg f-end)))
+      (when (cfg-navigation/dirvish-ignored-p f-name f-type)
+        (overlay-put ov 'face 'shadow)
+        (overlay-put ov 'priority 100))
+      `(ov . ,ov)))
+
+  (defun cfg-navigation/dirvish-dim-ignored-icon (orig &rest args)
+    "Dim the nerd-icons icon (ORIG called w/ ARGS) of gitignored files."
+    (let ((res (apply orig args)))
+      (when (cfg-navigation/dirvish-ignored-p (nth 3 args) (nth 5 args))
+        (let ((s (copy-sequence (overlay-get (cdr res) 'after-string))))
+          (add-face-text-property 0 (length s) 'shadow nil s)
+          (overlay-put (cdr res) 'after-string s)))
+      res))
+  (advice-add 'dirvish-attribute-nerd-icons-rd :around
+              #'cfg-navigation/dirvish-dim-ignored-icon)
+
+  (defun cfg-navigation/dirvish-clear-ignored-cache ()
+    "Drop cached `git check-ignore' results so reverts re-evaluate them."
+    (when (hash-table-p dirvish--dir-data)
+      (maphash (lambda (k v)
+                 (when (plist-member v :cfg-ignored)
+                   (puthash k (map-delete v :cfg-ignored) dirvish--dir-data)))
+               dirvish--dir-data)))
+  (add-hook 'dirvish-after-revert-hook
+            #'cfg-navigation/dirvish-clear-ignored-cache)
   (setq dirvish-preview-dispatchers '(dired image gif audio epub archive font pdf video))
   (setq dirvish-cache-dir
         (expand-file-name "dirvish/" user-emacs-directory))
