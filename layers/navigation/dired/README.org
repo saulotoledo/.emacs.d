@@ -194,6 +194,7 @@ already positioned immediately to the right."
 (declare-function dirvish--kill-buffer "dirvish")
 (declare-function dirvish--run-with-delay "dirvish")
 (declare-function dirvish--preview-update "dirvish")
+(declare-function dirvish--render-attrs "dirvish")
 (declare-function cfg-navigation/dirvish-subtree-direct-children nil)
 (declare-function cfg-navigation/dirvish-subtree-only-child-directory nil)
 (declare-function cfg-navigation/dirvish-refresh-preview-cache nil)
@@ -447,6 +448,49 @@ ignored, so confirm with `git check-ignore'."
                dirvish--dir-data)))
   (add-hook 'dirvish-after-revert-hook
             #'cfg-navigation/dirvish-clear-ignored-cache)
+
+  ;; Workaround for Dirvish + Emacs `vertical-motion' under `text-scale-mode':
+  ;; unscaled `window-width' and `(- right-fringe LEN)' let right-aligned EOL
+  ;; overlays overflow, causing `vertical-motion' to skip 2 lines.
+  (defun cfg-navigation/dirvish-render-attrs-scaled (orig-fun window &rest args)
+    "Scale Dirvish width and right-fringe alignment under `text-scale-mode'.
+Calls ORIG-FUN on WINDOW with ARGS."
+    (if (and (window-live-p window)
+             (display-graphic-p (window-frame window))
+             (with-current-buffer (window-buffer window)
+               (bound-and-true-p text-scale-mode)))
+        (let* ((char-w (max 1 (window-font-width window)))
+               ;; Reserve 2 cols so icon/prefix glyphs never push an EOL overlay past `right-fringe'.
+               (scaled-ww (max 1 (- (/ (window-body-width window t) char-w) 2)))
+               (orig-ww (symbol-function 'window-width)))
+          (prog1
+              (cl-letf (((symbol-function 'window-width)
+                         (lambda (&optional win pixelwise)
+                           (if (and (not pixelwise) (or (null win) (eq win window)))
+                               scaled-ww
+                             (funcall orig-ww win pixelwise)))))
+                (apply orig-fun window args))
+            (with-current-buffer (window-buffer window)
+              (dolist (ov (overlays-in (point-min) (point-max)))
+                (when-let* (((overlay-get ov 'dirvish-r-ov))
+                            (s (overlay-get ov 'after-string))
+                            ((> (length s) 0)))
+                  (let ((px (string-pixel-width (substring s 1) (current-buffer))))
+                    (put-text-property 0 1 'display
+                                       `(space :align-to (- right-fringe (,px))) s)
+                    (overlay-put ov 'after-string s)))))))
+      (apply orig-fun window args)))
+  (advice-add 'dirvish--render-attrs :around
+              #'cfg-navigation/dirvish-render-attrs-scaled)
+
+  (defun cfg-navigation/dirvish-refresh-on-text-scale ()
+    "Re-render Dirvish attributes when `text-scale-mode' changes."
+    (when (and (derived-mode-p 'dired-mode 'dirvish-directory-view-mode)
+               (not (derived-mode-p 'wdired-mode))
+               (dirvish-curr))
+      (mapc #'dirvish--render-attrs (get-buffer-window-list nil nil t))))
+  (add-hook 'text-scale-mode-hook #'cfg-navigation/dirvish-refresh-on-text-scale)
+
   (setq dirvish-preview-dispatchers '(dired image gif audio epub archive font pdf video))
   (setq dirvish-cache-dir
         (expand-file-name "dirvish/" user-emacs-directory))
